@@ -6,7 +6,7 @@ defmodule Appcues.Agent.MixProject do
   def project do
     [
       app: :appcues_agent,
-      version: "0.0.0",
+      version: "0.1.0",
       elixir: "~> 1.18",
       start_permanent: Mix.env() == :prod,
       elixirc_paths: if(Mix.env() == :test, do: ["lib", "test/support"], else: ["lib"]),
