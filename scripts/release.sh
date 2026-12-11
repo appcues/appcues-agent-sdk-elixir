@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release appcues_agent from a maintainer's machine: check access and the tree, run the tests,
-# bump the version, push, make the GitHub release and publish to hex.pm (the docs with it).
+# bump the version, publish to hex.pm (the docs with it), then push and make the GitHub release.
 #
 # Usage: scripts/release.sh <version> [--dry-run]
 #   --dry-run runs every check and the tests, shows the version change, and stops before the
@@ -69,7 +69,7 @@ mix test
 
 if [ "$dryRun" = "--dry-run" ]; then
 	echo "Dry run: would set mix.exs to $newVersion, rename '## Unreleased' to '## $newVersion',"
-	echo "commit, push, run gh release create $newVersion and mix hex.publish. Stopping."
+	echo "commit, run mix hex.publish, push and run gh release create $newVersion. Stopping."
 	exit 0
 fi
 
@@ -86,7 +86,20 @@ rm mix.exs.bak CHANGELOG.md.bak
 
 git commit -am "Release $newVersion"
 release=$(git rev-parse HEAD)
-git push
+
+# Publish before the push and the release, so a refused publish leaves only a local commit. The
+# confirmation above stands for hex.publish's own; it still asks for the OTP code.
+if ! mix hex.publish --yes; then
+	echo "mix hex.publish failed and nothing was pushed. Check https://hex.pm/packages/appcues_agent/$newVersion before anything else."
+	echo "If it isn't there: git reset --hard origin/main drops the release commit. If it is: keep commit $release, push it to main"
+	echo "and make the GitHub release $newVersion on it, with the commits since the last tag as its notes."
+	exit 1
+fi
+
+if ! git push; then
+	echo "$newVersion is on hex.pm, but the push to main failed. Don't publish again: push commit $release to main and make the GitHub release $newVersion on that commit, with the commits since the last tag as its notes."
+	exit 1
+fi
 
 # The changelog since the last tag (or every commit, for the first release).
 notes=$(mktemp)
@@ -99,5 +112,3 @@ fi
 # Makes the tag, on the release commit even if main has moved since the push, and the release.
 gh release create "$newVersion" --target "$release" -F "$notes" -t "$newVersion"
 rm "$notes"
-
-mix hex.publish
