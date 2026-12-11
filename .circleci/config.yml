@@ -1,0 +1,117 @@
+version: 2.1
+
+# The tests (the shared conformance cases included) on OTP 26, 27 and 28 with the newest Req
+# and OpenTelemetry packages, and on 26 with the oldest the package allows (`DEPS_FLOOR=1`, see
+# mix.exs); credo and dialyzer on 28; the examples, end to end against their stub, on 1.19. No
+# job needs a secret: appcues_agent is public and has no private deps.
+
+workflows:
+  build:
+    jobs:
+      - test:
+          name: test-<< matrix.image >>-<< matrix.deps >>
+          matrix:
+            parameters:
+              image:
+                - "1.18.4-erlang-26.2.1"
+                - "1.18.6-erlang-27.3.4"
+                - "1.19.7-erlang-28.5.0"
+              deps: ["newest"]
+      - test:
+          name: test-deps-floor
+          image: "1.18.4-erlang-26.2.1"
+          deps: "floor"
+      - lint
+      - examples
+
+commands:
+  setup:
+    parameters:
+      deps:
+        type: string
+        default: "newest"
+    steps:
+      - checkout
+      - run: mix local.hex --force
+      - run: mix local.rebar --force
+      # The newest Req, Mint and OpenTelemetry packages the ranges allow, or the floor's pins.
+      - run: |
+          if [ "<< parameters.deps >>" = "floor" ]; then echo 'export DEPS_FLOOR=1' >> "$BASH_ENV"; fi
+      - run: mix deps.update req mint opentelemetry_api opentelemetry opentelemetry_exporter
+      - restore_cache:
+          keys:
+            - v2-mix-cache-{{ .Environment.CIRCLE_JOB }}-{{ checksum "mix.lock" }}
+            - v2-mix-cache-{{ .Environment.CIRCLE_JOB }}
+      - restore_cache:
+          keys:
+            - v2-build-cache-{{ .Environment.CIRCLE_JOB }}-{{ checksum "mix.lock" }}
+      - run: mix do deps.get, compile --warnings-as-errors
+      - save_cache:
+          key: v2-mix-cache-{{ .Environment.CIRCLE_JOB }}-{{ checksum "mix.lock" }}
+          paths: ["deps"]
+      - save_cache:
+          key: v2-build-cache-{{ .Environment.CIRCLE_JOB }}-{{ checksum "mix.lock" }}
+          paths: ["_build"]
+
+jobs:
+  test:
+    parameters:
+      image:
+        type: string
+      deps:
+        type: string
+    docker:
+      - image: cimg/elixir:<< parameters.image >>
+        environment:
+          MIX_ENV: test
+    working_directory: ~/app
+    steps:
+      - setup:
+          deps: << parameters.deps >>
+      - run: mix format --check-formatted
+      - run: mix test --formatter ExUnit.CLIFormatter --formatter JUnitFormatter
+      - store_test_results:
+          path: _build/test/lib/appcues_agent
+
+  lint:
+    docker:
+      - image: cimg/elixir:1.19.7-erlang-28.5.0
+        environment:
+          MIX_ENV: test
+    working_directory: ~/app
+    steps:
+      - setup
+      - run: mix credo
+      - restore_cache:
+          keys:
+            - v1-plt-cache-{{ checksum "mix.lock" }}
+            - v1-plt-cache
+      - run:
+          name: Run dialyzer
+          command: mix dialyzer --format short
+      - save_cache:
+          key: v1-plt-cache-{{ checksum "mix.lock" }}
+          paths:
+            - priv/plts
+
+  # Each example with a short scripted chat against examples/stub: no keys, no live calls.
+  examples:
+    docker:
+      - image: cimg/elixir:1.19.7-erlang-28.5.0
+    working_directory: ~/app
+    steps:
+      - checkout
+      - run: mix local.hex --force
+      - run: mix local.rebar --force
+      - restore_cache:
+          keys:
+            - v2-examples-cache-{{ checksum "examples/openai/mix.lock" }}-{{ checksum "examples/anthropic/mix.lock" }}-{{ checksum "examples/langchain/mix.lock" }}-{{ checksum "examples/plug/mix.lock" }}
+      - run: examples/check.sh
+      - save_cache:
+          key: v2-examples-cache-{{ checksum "examples/openai/mix.lock" }}-{{ checksum "examples/anthropic/mix.lock" }}-{{ checksum "examples/langchain/mix.lock" }}-{{ checksum "examples/plug/mix.lock" }}
+          paths:
+            - examples/openai/deps
+            - examples/anthropic/deps
+            - examples/langchain/deps
+            - examples/plug/deps
+            - examples/stub/deps

@@ -1,0 +1,12 @@
+/_build/
+/deps/
+/cover/
+erl_crash.dump
+*.ez
+.elixir_ls/
+.env
+.env.*
+!.env.example
+/doc/
+/appcues_agent-*.tar
+/priv/plts
