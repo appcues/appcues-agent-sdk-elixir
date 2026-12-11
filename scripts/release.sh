@@ -90,7 +90,9 @@ release=$(git rev-parse HEAD)
 # Publish before the push and the release, so a refused publish leaves only a local commit. The
 # confirmation above stands for hex.publish's own; it still asks for the OTP code.
 if ! mix hex.publish --yes; then
-	echo "mix hex.publish failed. Nothing was pushed; git reset --hard origin/main drops the release commit."
+	echo "mix hex.publish failed and nothing was pushed. Check https://hex.pm/packages/appcues_agent/$newVersion before anything else."
+	echo "If it isn't there: git reset --hard origin/main drops the release commit. If it is: keep commit $release, push it to main"
+	echo "and make the GitHub release $newVersion on it, with the commits since the last tag as its notes."
 	exit 1
 fi
 
