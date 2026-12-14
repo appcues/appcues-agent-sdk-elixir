@@ -54,6 +54,13 @@ if [ -n "$(git status --porcelain)" ]; then
 	exit 1
 fi
 
+git fetch --quiet origin main
+if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then
+	echo "Your main isn't origin/main. Pull (or push) first."
+	exit 1
+fi
+start=$(git rev-parse HEAD)
+
 if [ "$(scripts/semver.sh "$newVersion" "$version")" != "1" ]; then
 	echo "The new version must be greater than $version."
 	exit 1
@@ -87,6 +94,14 @@ rm mix.exs.bak CHANGELOG.md.bak
 git commit -am "Release $newVersion"
 release=$(git rev-parse HEAD)
 
+# main may have moved during the tests and the prompt. A push rejected after the publish is the
+# costly failure, so check again just before it.
+git fetch --quiet origin main
+if [ "$(git rev-parse origin/main)" != "$start" ]; then
+	echo "origin/main moved since the release started. Nothing was published; git reset --hard origin/main drops the release commit, then run the release again."
+	exit 1
+fi
+
 # Publish before the push and the release, so a refused publish leaves only a local commit. The
 # confirmation above stands for hex.publish's own; it still asks for the OTP code.
 if ! mix hex.publish --yes; then
@@ -96,8 +111,16 @@ if ! mix hex.publish --yes; then
 	exit 1
 fi
 
-if ! git push; then
-	echo "$newVersion is on hex.pm, but the push to main failed. Don't publish again: push commit $release to main and make the GitHub release $newVersion on that commit, with the commits since the last tag as its notes."
+# hex.publish exits 0 when the package went out but its docs didn't, so ask hex.pm. The release
+# goes on either way: the package is already public.
+if ! curl -sf "https://hex.pm/api/packages/appcues_agent/releases/$newVersion" | grep -q '"has_docs":true'; then
+	echo "hex.pm doesn't list docs for $newVersion yet. If https://appcues-agent.hexdocs.pm/$newVersion/ stays missing, run: mix hex.publish docs"
+fi
+
+# If main moved, the published commit is tagged as it is and rebased onto main.
+if ! git push origin main; then
+	echo "$newVersion is on hex.pm, but the push to main failed. Don't publish again. Tag the published commit: git push origin $release:refs/tags/$newVersion."
+	echo "Then git pull --rebase origin main && git push origin main, and gh release create $newVersion --verify-tag --title $newVersion, with the commits since the last tag as its notes."
 	exit 1
 fi
 
@@ -110,5 +133,8 @@ else
 fi
 
 # Makes the tag, on the release commit even if main has moved since the push, and the release.
-gh release create "$newVersion" --target "$release" -F "$notes" -t "$newVersion"
+if ! gh release create "$newVersion" --target "$release" -F "$notes" -t "$newVersion"; then
+	echo "$newVersion is on hex.pm and main is pushed, but the GitHub release failed. Finish it: gh release create $newVersion --target $release -F $notes -t $newVersion"
+	exit 1
+fi
 rm "$notes"
