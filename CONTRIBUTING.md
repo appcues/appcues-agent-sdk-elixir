@@ -47,4 +47,4 @@ scripts/release.sh 0.2.0 --dry-run   # the checks and the tests, no changes
 scripts/release.sh 0.2.0
 ```
 
-The script checks both logins, the branch and the version, runs the tests, asks to confirm, sets the version in `mix.exs` and the `CHANGELOG.md` heading, commits and pushes, creates the GitHub release with the commits since the last one, and runs `mix hex.publish`, which publishes the package and its HexDocs. The package is public on hex.pm.
+The script checks both logins, the branch and the version, runs the tests, asks to confirm, sets the version in `mix.exs` and the `CHANGELOG.md` heading, commits, and runs `mix hex.publish`, which publishes the package and its HexDocs; only then does it push and create the GitHub release with the commits since the last one. If the publish fails, nothing is pushed. The package is public on hex.pm.
