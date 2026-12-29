@@ -29,7 +29,7 @@ defmodule Web.Router do
 
   # `user_id` stands in for your app's signed-in user, which it takes from its own auth. A
   # conversation answers only to the user who started it, one message at a time: two turns at
-  # once would each save over the other's messages and state.
+  # once would each save over the other's messages.
   post "/chat" do
     with %{"user_id" => user_id, "message" => message}
          when is_binary(user_id) and user_id != "" and is_binary(message) and message != "" <-
@@ -94,26 +94,22 @@ defmodule Web.Router do
 
     # Listen: the user's profile, written when your app decides: here, when a chat starts. It
     # is sent in the background, so it may land after this turn's context call.
-    if conversation.appcues_state == nil, do: Agent.identify(user_id, profile(user_id))
+    if conversation.messages == [], do: Agent.identify(user_id, profile(user_id))
 
     # Listen: each message is a turn, traced as an `invoke_agent` span. The answer streams inside
     # it, so the turn ends when the answer has.
     Agent.with_turn(session, [input: message], fn turn ->
-      # Act: what Appcues wants the model to know now, given what it gave before (the state). The
+      # Act: what Appcues wants the model to know now. The
       # properties this turn's targeting needs go with it, rather than trusting the identify.
       context =
-        Agent.context(session,
-          state: conversation.appcues_state,
-          properties: profile(user_id)
-        )
+        Agent.context(session, properties: profile(user_id))
 
-      # Act: Appcues gives an item once, so its state and text are saved as soon as they arrive,
-      # apart from the answer: a failed model call doesn't lose them. The text joins the
+      # Act: Appcues gives an item once, so its text is saved as soon as it arrives, apart
+      # from the answer: a failed model call doesn't lose it. The text joins the
       # conversation as a developer message with the next answer that completes.
       conversation = %{
         conversation
-        | appcues_state: context.state,
-          appcues_text: join(conversation.appcues_text, context.text)
+        | appcues_text: join(conversation.appcues_text, context.text)
       }
 
       save(id, conversation)
@@ -152,7 +148,7 @@ defmodule Web.Router do
       else
         # No answer to keep: a blank or reasoning-only response, one cut off, or a client that
         # went away. The text it streamed isn't kept, and its answer id can't be rated. The
-        # conversation stays as it was, but for Appcues' state and text, saved above.
+        # conversation stays as it was, but for Appcues' text, saved above.
         if text == "", do: notify(conn, "(no answer; ask again)"), else: conn
       end
     end)
@@ -177,7 +173,7 @@ defmodule Web.Router do
   defp lock(id), do: if(:ets.insert_new(:turns, {id}), do: :ok, else: :busy)
   defp unlock(id), do: :ets.delete(:turns, id)
 
-  # The conversation the app keeps: its user, its messages, Appcues' state and its answers.
+  # The conversation the app keeps: its user, its messages, Appcues' text and its answers.
   # Another user's conversation is not found.
   defp conversation(user_id, id) when is_binary(id) and id != "" do
     case :ets.lookup(:conversations, id) do
@@ -190,8 +186,7 @@ defmodule Web.Router do
   defp conversation(user_id, _none), do: new_conversation(user_id, new_id())
 
   defp new_conversation(user_id, id),
-    do:
-      {id, %{user_id: user_id, messages: [], appcues_state: nil, appcues_text: "", answers: %{}}}
+    do: {id, %{user_id: user_id, messages: [], appcues_text: "", answers: %{}}}
 
   defp save(id, conversation), do: :ets.insert(:conversations, {id, conversation})
 

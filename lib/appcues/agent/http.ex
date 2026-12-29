@@ -8,9 +8,10 @@ defmodule Appcues.Agent.HTTP do
   `{name, value}` pairs, to send as given), the body as a map to encode as JSON, and
   `timeout: ms`. It returns `{:ok, %{status: status, body: body}}` for any HTTP response, with
   `body` decoded when it is JSON, else the text, or `{:error, reason}` when no response came. It
-  must send the request once: never retry it (Appcues records each request it gets) and never
-  follow a redirect (that could take the key to another host). The SDK calls it in a process of
-  its own, with the caller in `$callers`, and stops waiting at the timeout.
+  must send the request once: never retry it (the SDK retries a context call itself, and a write
+  sent again is recorded again) and never follow a redirect (that could take the key to another
+  host). The SDK calls it in a process of its own, with the caller in `$callers`, and stops
+  waiting at the timeout.
 
   The default builds each request itself, so the host's `Req.default_options/1` don't apply to
   the SDK's requests.
@@ -59,10 +60,10 @@ defmodule Appcues.Agent.HTTP do
     end
   end
 
-  # One POST, sent once: Appcues records each request it gets, so a retry would record it again,
-  # and a redirect could take the key to another host. The body is sent as given. Req's one default pool
-  # serves every request (no per-request pool options, which would start a pool for each), and
-  # Mint verifies the host's certificate against the OS's CA store and its name by default. Trace
+  # One POST, sent once: a write sent again is recorded again, and a redirect could take the key to
+  # another host. A context call is retried above this (`Appcues.Agent.context/2`). The body is
+  # sent as given. Req's one default pool serves every request (no per-request pool options, which
+  # would start a pool for each), and Mint verifies the host's certificate against the OS's CA store and its name by default. Trace
   # exports retry above this (`Appcues.Agent.Tracing`), reading the answer's headers.
   @doc false
   @spec request(String.t(), [{String.t(), String.t()}], iodata(), non_neg_integer()) ::

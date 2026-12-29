@@ -24,7 +24,11 @@ defmodule Appcues.ConfigTest do
       Application.put_all_env(appcues_agent: initial)
     end)
 
-    TestHTTP.start(fn _call -> {:ok, %{status: 200, body: %{"items" => [], "state" => "s"}}} end)
+    TestHTTP.start(fn _call ->
+      {:ok,
+       %{status: 200, body: %{"items" => [%{"id" => "A", "type" => "immediate", "body" => "Hi"}]}}}
+    end)
+
     :ok
   end
 
@@ -44,7 +48,7 @@ defmodule Appcues.ConfigTest do
       http: TestHTTP
     )
 
-    assert Agent.context(session()).state == "s"
+    assert Agent.context(session()).text =~ "Hi"
 
     assert Agent.handle_tool_call(session(), %{}) ==
              {:error, "Appcues context is unavailable right now. Continue without it."}
@@ -118,7 +122,7 @@ defmodule Appcues.ConfigTest do
     put.(support, app_key: "no-secret", on_error: on_error, http: TestHTTP)
 
     for _ <- 1..3 do
-      assert Agent.context(session.(support), state: "s") == %Agent.Context{state: "s"}
+      assert Agent.context(session.(support)) == %Agent.Context{}
       assert Agent.identify("user-1", %{}, client: support) == :ok
     end
 
@@ -169,7 +173,7 @@ defmodule Appcues.ConfigTest do
 
     Agent.context(held)
     put.(app_key: "held-app:s1", endpoint: "http://held.test", enabled: false)
-    assert Agent.context(held, state: "s") == %Agent.Context{state: "s"}
+    assert Agent.context(held) == %Agent.Context{}
     put.(app_key: "held-app:s2", endpoint: "http://held.test")
     Agent.context(held)
 

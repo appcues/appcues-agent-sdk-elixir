@@ -36,29 +36,20 @@ defmodule Stub.Router do
   # Appcues
 
   # Like Appcues, it gives each item once per conversation, and records that it did before it
-  # answers: the items come with a new state token, and a later call gets no items again, even
-  # one that lost the state. That call is logged, so a check can catch an app that drops it.
+  # answers: a later call gets no items again.
   post "/appcues/v1/agent/context" do
     body = conn.body_params
-    given? = not :ets.insert_new(:stub_conversations, {{body["user_id"], body["session_id"]}})
+    new? = :ets.insert_new(:stub_conversations, {{body["user_id"], body["session_id"]}})
     properties = for {key, value} <- body["properties"] || %{}, do: " #{key}=#{value}"
 
-    case body["state"] do
-      nil when given? ->
-        log("context: no new items; state was lost, the items were already given#{properties}")
-        json(conn, %{"items" => [], "state" => new_state()})
-
-      nil ->
-        log("context: 1 immediate, 1 conditional, new state#{properties}")
-        json(conn, %{"items" => [@immediate, @conditional], "state" => new_state()})
-
-      state ->
-        log("context: no new items for #{state}#{properties}")
-        json(conn, %{"items" => [], "state" => state})
+    if new? do
+      log("context: 1 immediate, 1 conditional#{properties}")
+      json(conn, %{"items" => [@immediate, @conditional]})
+    else
+      log("context: no new items#{properties}")
+      json(conn, %{"items" => []})
     end
   end
-
-  defp new_state, do: "stub-#{System.unique_integer([:positive])}"
 
   post "/appcues/v1/agent/tools/appcues_agent_context" do
     args = conn.body_params["arguments"]
