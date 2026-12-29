@@ -15,7 +15,7 @@ defmodule Appcues.SpansTest do
 
   defp ok(body), do: {:ok, %{status: 200, body: body}}
 
-  defp client(opts \\ [], handler \\ fn _ -> ok(%{"items" => [], "state" => nil}) end) do
+  defp client(opts \\ [], handler \\ fn _ -> ok(%{"items" => []}) end) do
     TestHTTP.start(handler)
 
     Agent.init(opts ++ [app_key: @key, endpoint: "http://api.test", http: TestHTTP])
@@ -149,7 +149,6 @@ defmodule Appcues.SpansTest do
       mcp = Agent.start_mcp_tool_call(session, "search")
       assert Agent.end_span(mcp, result: "found") == :ok
 
-      assert Agent.context(session, state: "prev") == %Appcues.Agent.Context{state: "prev"}
       assert Agent.context(session) == %Appcues.Agent.Context{}
 
       assert Agent.handle_tool_call(session, %{"action" => "load"}) ==

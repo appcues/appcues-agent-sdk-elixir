@@ -7,15 +7,13 @@ defmodule Appcues.Agent.Context do
     * `text` - ready to add to the conversation as a message on this turn: each immediate body
       in `<instruction>` tags, then the library table in `<loadable_context>`. `""` when there
       are no items.
-    * `state` - the token to store with the conversation and pass to the next turn's
-      `context/2`. On a failed call, the `state` that was passed in.
     * `trace_id` - the trace Appcues recorded the call on: the response's, else the active
       span's, else `nil`.
   """
 
   alias Appcues.Agent.Tool
 
-  defstruct immediate: [], conditional: [], text: "", state: nil, trace_id: nil
+  defstruct immediate: [], conditional: [], text: "", trace_id: nil
 
   @type immediate_item :: %{id: String.t(), body: String.t()}
   @type conditional_item :: %{id: String.t(), condition: String.t() | nil}
@@ -24,7 +22,6 @@ defmodule Appcues.Agent.Context do
           immediate: [immediate_item()],
           conditional: [conditional_item()],
           text: String.t(),
-          state: String.t() | nil,
           trace_id: String.t() | nil
         }
 
@@ -43,7 +40,6 @@ defmodule Appcues.Agent.Context do
        immediate: immediate,
        conditional: conditional,
        text: text(immediate, conditional),
-       state: if(present?(body["state"]), do: body["state"]),
        trace_id: if(present?(body["trace_id"]), do: body["trace_id"], else: trace_id)
      }}
   end

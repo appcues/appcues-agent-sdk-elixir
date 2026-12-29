@@ -86,9 +86,9 @@ defmodule Appcues.Agent do
       `nil` or blank: the client is off, silently.
     * `:endpoint` - optional. Unset, `nil` or blank: `https://otlp.appcues.net`. EU accounts set
       `https://otlp.eu.appcues.net`; or another host, such as a local test server.
-    * `:timeout` - optional. How long `context/2` and `handle_tool_call/3` wait, in
-      milliseconds, 1 to 60000 (default 3000). A call that gives up early may use up an item that
-      shows only once.
+    * `:timeout` - optional. The most `context/2` (its retry included) and `handle_tool_call/3`
+      wait in all, in milliseconds, 1 to 60000 (default 3000). One set too low can lose items:
+      Appcues may have answered, and counted them, after the SDK stopped waiting.
     * `:enabled` - optional kill switch, default on. `false` turns the client off silently,
       with the key left in place.
     * `:on_error` - optional, a function of one argument, called with a `t:failure/0`. If it
@@ -109,8 +109,8 @@ defmodule Appcues.Agent do
 
   A disabled client sends nothing and makes no span: `with_turn/3` runs its function and returns
   its result, `start_turn/2` returns a turn whose end and fail do nothing, `context/2` returns no
-  items, `text: ""` and the `state` passed in, `handle_tool_call/3` returns the unavailable
-  result, and the writes return `:ok`.
+  items and `text: ""`, `handle_tool_call/3` returns the unavailable result, and the writes
+  return `:ok`.
   """
   @spec init(keyword()) :: Client.t()
   def init(opts) when is_list(opts) do
@@ -599,18 +599,17 @@ defmodule Appcues.Agent do
   end
 
   @doc """
-  Appcues' context for this turn: the items this call gave, `text` to add to the conversation as
-  a message on this turn, and the `state` to store with the conversation. Call it at the start
-  of each turn, inside `with_turn/3` when you trace.
+  Appcues' context for this turn: the items this call gave, and `text` to add to the
+  conversation as a message on this turn. Call it at the start of each turn, inside
+  `with_turn/3` when you trace.
 
-  Options: `:state`, the `state` the previous turn's call returned (none starts a new
-  conversation). `:url`, the page the user is on. `:properties`, written to the user's profile
+  Options: `:url`, the page the user is on. `:properties`, written to the user's profile
   before targeting. `:traceparent`, a W3C traceparent (default: the active span's, the turn's
   inside `with_turn/3`). `:client`.
 
-  It never retries, and raises only for `:properties` that aren't a map. When Appcues can't be
-  reached or answers badly, it returns no items, `text: ""` and the `state` passed in, and tells
-  `:on_error`.
+  It raises only for `:properties` that aren't a map. When Appcues can't be reached, after one
+  retry of a connection error or a 5xx, or answers badly, it returns no items and `text: ""`,
+  and tells `:on_error`. It waits at most the client's `:timeout` in all.
   """
   @spec context(Session.t(), keyword()) :: Context.t()
   def context(%Session{} = session, opts \\ []) when is_list(opts) do
@@ -618,7 +617,7 @@ defmodule Appcues.Agent do
 
     if client.enabled,
       do: fetch_context(client, session, opts),
-      else: %Context{state: present(opts[:state])}
+      else: %Context{}
   end
 
   defp fetch_context(client, session, opts) do
@@ -632,13 +631,12 @@ defmodule Appcues.Agent do
           Keyword.put(opts, :properties, properties!(properties, "context properties"))
       end
 
-    state = present(opts[:state])
     traceparent = present(opts[:traceparent]) || active_traceparent()
     trace_id = traceparent_trace_id(traceparent)
-    body = context_body(session, state, opts, traceparent)
+    body = context_body(session, opts, traceparent)
 
     call = fn ->
-      with {:ok, response} <- post(client, @context_path, body),
+      with {:ok, response} <- post_context(client, body),
            do: Context.read(response, trace_id)
     end
 
@@ -648,16 +646,49 @@ defmodule Appcues.Agent do
 
       {:error, reason} ->
         report(client.on_error, :context, without_body(reason))
-        %Context{state: state, trace_id: trace_id}
+        %Context{trace_id: trace_id}
     end
   end
 
-  defp context_body(session, state, opts, traceparent) do
-    %{"user_id" => session.user_id, "session_id" => session.session_id, "state" => state}
+  # The context request, sent once more, at once, after a connection error or a 5xx: the same
+  # body, so the same `request_id`, and Appcues gives what the first try was given and counts it
+  # once. The timeout is for both tries: the retry has what is left of it, and a timeout isn't
+  # retried.
+  defp post_context(client, body) do
+    deadline = deadline(client.timeout)
+
+    with {:error, reason} = error <- post(client, @context_path, body) do
+      left = deadline - now()
+
+      if left > 0 and lost?(reason),
+        do: post(%{client | timeout: left}, @context_path, body),
+        else: error
+    end
+  end
+
+  defp lost?({:http, status}), do: status >= 500
+
+  defp lost?({:transport, reason}),
+    do: not match?(:timeout, reason) and not match?(%{reason: :timeout}, reason)
+
+  defp lost?(_reason), do: false
+
+  defp context_body(session, opts, traceparent) do
+    %{"user_id" => session.user_id, "session_id" => session.session_id, "request_id" => uuid()}
     |> maybe_put("url", present(opts[:url]))
     |> maybe_put("group_id", session.group_id)
     |> maybe_put("properties", opts[:properties])
     |> maybe_put("traceparent", traceparent)
+  end
+
+  # A random (version 4) UUID.
+  defp uuid do
+    <<a::48, _version::4, b::12, _variant::2, c::62>> = :crypto.strong_rand_bytes(16)
+
+    <<a::binary-size(8), b::binary-size(4), c::binary-size(4), d::binary-size(4), e::binary>> =
+      Base.encode16(<<a::48, 4::4, b::12, 2::2, c::62>>, case: :lower)
+
+    Enum.join([a, b, c, d, e], "-")
   end
 
   @doc """
@@ -704,8 +735,8 @@ defmodule Appcues.Agent do
     end
   end
 
-  # One request to an agent endpoint, never retried: the 200's body, or the error. Tracing is
-  # suppressed for it, as for every request the SDK makes.
+  # One request to an agent endpoint: the 200's body, or the error. Tracing is suppressed for
+  # it, as for every request the SDK makes.
   defp post(%Client{} = client, path, body) do
     request = fn ->
       client.http.post(client.host <> path, headers(client), body, timeout: client.timeout)

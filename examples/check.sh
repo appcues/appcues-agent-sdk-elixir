@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs each example end to end against the stub (no keys, no network beyond Hex), with a short
-# scripted chat, and checks that the identify, context (once, then kept by its state), a tool
+# scripted chat, and checks that the identify, context (its items once), a tool
 # load, the app's own tool, a track, the score and traces got through, and that the rated
 # answer's trace names the user and the conversation.
 set -euo pipefail
@@ -43,36 +43,33 @@ for example in openai anthropic langchain; do
   mix compile --warnings-as-errors
   out=$(printf "What's a good weekend trip?\nAny ski resorts with good snow?\nWhat are the front desk's hours?\nThat's wrong.\n\n2 y\n" | mix chat)
   echo "$out"
-  for expected in "model: stub" "Appcues: stub" "appcues identify example-user" "appcues context: 1 immediate, 1 conditional, new state.*plan=pro" "appcues context: no new items for stub-" "appcues tool load" "open 7 am to 10 pm" "appcues tool track" "appcues score up" "appcues traces received"; do
+  for expected in "model: stub" "Appcues: stub" "appcues identify example-user" "appcues context: 1 immediate, 1 conditional.*plan=pro" "appcues context: no new items" "appcues tool load" "open 7 am to 10 pm" "appcues tool track" "appcues score up" "appcues traces received"; do
     grep -q "$expected" <<<"$out" || { echo "$example: missing \"$expected\""; exit 1; }
   done
-  ! grep -q "state was lost" <<<"$out" || { echo "$example: Appcues' state was lost"; exit 1; }
   if [ "$example" = langchain ]; then check_trace "$example" framework "$out"; else check_trace "$example" turn "$out"; fi
   cd ..
 done
 
-# A turn with no answer keeps no answer, but keeps Appcues' state: Appcues gives an item once,
-# so the next turn sends the state back and still works.
+# A turn with no answer keeps no answer, and Appcues gives an item once: the next turn gets no
+# new items and still works.
 for example in openai anthropic; do
   echo "== $example, a turn with no answer"
   out=$(cd "$example" && printf "Say nothing.\nWhat's a good weekend trip?\n\n\n" | mix chat)
   echo "$out"
-  for expected in "model: stub" "Appcues: stub" "(no answer; ask again)" "appcues context: no new items for stub-" "You said: What's a good weekend trip?"; do
+  for expected in "model: stub" "Appcues: stub" "(no answer; ask again)" "appcues context: no new items" "You said: What's a good weekend trip?"; do
     grep -qF "$expected" <<<"$out" || { echo "$example: missing \"$expected\""; exit 1; }
   done
-  ! grep -q "state was lost" <<<"$out" || { echo "$example: Appcues' state was lost"; exit 1; }
 done
 
 # A model call that fails (here a reply the client can't read) fails the turn, and the chat goes
-# on: the conversation keeps the Appcues state and text the first message got.
+# on: the conversation keeps the Appcues text the first message got.
 for example in openai anthropic; do
   echo "== $example, a model call that fails"
   out=$(cd "$example" && printf "Garble.\nWhat's a good weekend trip?\n\n\n" | mix chat 2>&1)
   echo "$out"
-  for expected in "model: stub" "(the model failed; ask again)" "appcues context: no new items for stub-" "[1] (stub model) You said: What's a good weekend trip?"; do
+  for expected in "model: stub" "(the model failed; ask again)" "appcues context: no new items" "[1] (stub model) You said: What's a good weekend trip?"; do
     grep -qF "$expected" <<<"$out" || { echo "$example: missing \"$expected\""; exit 1; }
   done
-  ! grep -q "state was lost" <<<"$out" || { echo "$example: Appcues' state was lost"; exit 1; }
 done
 
 # A stream that ends before its terminal event isn't a finished response, even when its text or
@@ -137,7 +134,7 @@ overlap=$(post chat "{\"user_id\":\"example-user\",\"conversation_id\":\"$id\",\
 wait "$slow"
 status=$(post rate "{\"user_id\":\"example-user\",\"conversation_id\":\"$id\",\"answer_id\":\"$answer\",\"up\":true}")
 cut_off_status=$(post rate "{\"user_id\":\"example-user\",\"conversation_id\":\"$id\",\"answer_id\":\"$cut_off\",\"up\":true}")
-# A model that fails on a conversation's first message keeps no answer, but keeps Appcues' state.
+# A model that fails on a conversation's first message keeps no answer, but keeps Appcues' text.
 chat '{"user_id":"example-user","message":"Fail."}' >/dev/null || true
 failed=$(header x-conversation-id)
 out+=$(chat "{\"user_id\":\"example-user\",\"conversation_id\":\"$failed\",\"message\":\"What's a good weekend trip?\"}")
@@ -157,10 +154,9 @@ echo "$out"
 [ "$status" = 204 ] || { echo "plug: rate answered $status"; exit 1; }
 [ "$cut_off_status" = 404 ] || { echo "plug: rating a cut-off answer answered $cut_off_status"; exit 1; }
 [ "$overlap" = 409 ] || { echo "plug: a message during another answered $overlap"; exit 1; }
-! grep -q "state was lost" <<<"$out" || { echo "plug: Appcues' state was lost"; exit 1; }
 [ "$bad" = "400 400 400" ] || { echo "plug: bad bodies answered $bad"; exit 1; }
 [ "$other_chat $other_rate" = "404 404" ] || { echo "plug: another user's conversation answered $other_chat, $other_rate"; exit 1; }
-for expected in "model: stub" "Appcues: stub" "appcues identify example-user" "appcues context: 1 immediate, 1 conditional, new state plan=pro" "appcues context: no new items for stub-" "appcues tool load" "open 7 am to 10 pm" "(stub model) Cut off" "(no answer; ask again)" "You said: What's a good weekend trip?" "appcues score up" "appcues traces received"; do
+for expected in "model: stub" "Appcues: stub" "appcues identify example-user" "appcues context: 1 immediate, 1 conditional plan=pro" "appcues context: no new items" "appcues tool load" "open 7 am to 10 pm" "(stub model) Cut off" "(no answer; ask again)" "You said: What's a good weekend trip?" "appcues score up" "appcues traces received"; do
   grep -qF "$expected" <<<"$out" || { echo "plug: missing \"$expected\""; exit 1; }
 done
 check_trace plug turn "$out"

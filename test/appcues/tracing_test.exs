@@ -562,11 +562,11 @@ defmodule Appcues.TracingTest do
     context =
       Agent.init(
         app_key: @key,
-        endpoint: server(gzip.(~s({"items":[],"state":"zipped"}))),
+        endpoint: server(gzip.(~s({"items":[{"id":"A","type":"immediate","body":"zipped"}]}))),
         on_error: &send(test, {:failure, &1})
       )
 
-    assert Agent.context(session, client: context).state == "zipped"
+    assert Agent.context(session, client: context).text =~ "zipped"
 
     tool =
       Agent.init(

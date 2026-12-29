@@ -48,14 +48,12 @@ defmodule Chat do
     ]
 
     # The conversation, which a server app saves with its record. Listen: its id names the
-    # session. Act: `appcues_state` keeps what Appcues gave before, and `appcues_text` what it
-    # gave that no answer has carried yet.
+    # session. Act: `appcues_text` keeps what Appcues gave that no answer has carried yet.
     # Listen: `answers` holds each answer with its turn's trace id, so the user can rate any
     # of them.
     conversation = %{
       id: new_id(),
       messages: [],
-      appcues_state: nil,
       appcues_text: "",
       answers: []
     }
@@ -81,19 +79,17 @@ defmodule Chat do
         # Listen: each message is a turn, traced as an `invoke_agent` span.
         conversation =
           Agent.with_turn(session, [input: message], fn turn ->
-            # Act: what Appcues wants the model to know now, given what it gave before (the state),
-            # with the properties this turn's targeting needs (the identify above is sent in the
-            # background, and may land later). Appcues gives an item once, so the state and text
-            # are kept as soon as they arrive, apart from the answer. The text goes in as a system
+            # Act: what Appcues wants the model to know now, with the properties
+            # this turn's targeting needs (the identify above is sent in the background, and may
+            # land later). Appcues gives an item once, so the text is kept as soon as it arrives,
+            # apart from the answer. The text goes in as a system
             # message right after the user's, a channel only the app writes, and stays in the
             # conversation with the next answer, so later turns have it.
-            context =
-              Agent.context(session, state: conversation.appcues_state, properties: @profile)
+            context = Agent.context(session, properties: @profile)
 
             conversation = %{
               conversation
-              | appcues_state: context.state,
-                appcues_text: join(conversation.appcues_text, context.text)
+              | appcues_text: join(conversation.appcues_text, context.text)
             }
 
             appcues =
@@ -111,7 +107,7 @@ defmodule Chat do
 
               {:error, error} ->
                 # A model call failed (a timeout, a reply it couldn't read): the turn fails, and
-                # the chat goes on. Appcues' state and text stay, for the next turn.
+                # the chat goes on. Appcues' text stays, for the next turn.
                 Agent.fail_turn(turn, error)
                 IO.puts("(the model failed; ask again)")
                 conversation
@@ -140,7 +136,7 @@ defmodule Chat do
     else
       # No answer to keep: blank or cut off. Kept, the conversation could end on the
       # system message, and every later request would fail, so its messages stay as the
-      # turn found them. Appcues' state and text stay, for the next turn.
+      # turn found them. Appcues' text stays, for the next turn.
       IO.puts("(no answer; ask again)")
       conversation
     end

@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The project follows [Se
 
 Changes to event names or attribute names are breaking changes for Appcues analytics and are always listed.
 
+## Unreleased
+
+- **Needs Appcues' API with `request_id` support live** (the change that makes it remember what each conversation was given). Before that, every turn is given the items again.
+- **Breaking: `context/2` no longer takes or returns `state`.** Delete it from your calls, and delete anything you stored: Appcues remembers what each conversation was given. In code that still uses it, the `:state` option is ignored and reading `context.state` raises a `KeyError`, with a disabled client too and with no compiler warning; code that takes an empty stored `state` to mean the first turn is now wrong, as it is empty on every turn.
+- `context/2` sends a new `request_id` with each call and retries once, with the same one, after a connection error or a 5xx, so a lost answer's items still arrive and are counted once. `timeout` is still the most a call waits, the retry included; a timeout isn't retried. `on_error` hears once, only if the retry fails too.
+
 ## 0.1.0
 
 First public release: identify, group, track, score, session context and the context tool, and Listen tracing. See the README.

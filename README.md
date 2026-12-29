@@ -7,7 +7,7 @@ Appcues agent SDK, for a chat agent you already own. It has two parts:
 
 Start with Listen, and add Act when you're ready. A full install has both, and is what we recommend. You keep the model, the chat UI and the conversation store.
 
-**Elixir 1.18+ on OTP 26+.** HTTP goes through [Req](https://hex.pm/packages/req) (`~> 0.5`: any 0.x from 0.5, not 1.0), which follows no redirect and retries only trace exports, and JSON through the standard library's `JSON`; traces go through OpenTelemetry.
+**Elixir 1.18+ on OTP 26+.** HTTP goes through [Req](https://hex.pm/packages/req) (`~> 0.5`: any 0.x from 0.5, not 1.0), which follows no redirect and retries nothing itself (the SDK retries trace exports, and a context call once), and JSON through the standard library's `JSON`; traces go through OpenTelemetry.
 
 Runnable examples (OpenAI, Anthropic and LangChain terminal chats, and a streaming Plug server) are in [`examples/`](examples/).
 
@@ -169,9 +169,9 @@ When a turn starts in one callback and ends in another, as in a GenServer that s
 ```elixir
 def handle_continue(:reply, state) do
   turn = Agent.start_turn(state.session, input: state.message)
-  context = Agent.context(state.session, state: state.appcues_state, traceparent: turn.traceparent)
+  context = Agent.context(state.session, traceparent: turn.traceparent)
   task = Task.Supervisor.async_nolink(MyApp.Tasks, fn -> MyApp.LLM.reply(state, context) end)
-  {:noreply, %{state | turn: turn, task: task.ref, appcues_state: context.state}}
+  {:noreply, %{state | turn: turn, task: task.ref}}
 end
 
 def handle_info({ref, {:ok, reply, usage}}, %{task: ref} = state) do
@@ -354,8 +354,7 @@ Let Appcues change what the agent does: `context/2` picks what this user should 
 ### Context
 
 ```elixir
-context = Agent.context(session, state: chat.appcues_state)
-chat = %{chat | appcues_state: context.state}  # save it with the conversation
+context = Agent.context(session)
 appcues = if context.text != "", do: [%{role: "developer", content: context.text}], else: []
 messages = chat.messages ++ appcues ++ [%{role: "user", content: user_message}]  # into the history, once
 ```
@@ -371,14 +370,13 @@ Anthropic takes a `system` message in `messages` only after a user message, and 
 
 **Add `context.text` to the history, never to instructions you rebuild each turn.** Appcues gives each item once per session, so a later turn's `text` is often `""` by design: a system prompt rebuilt from it loses the items after turn 1, with no error.
 
-`Agent.context(session, state: ..., url: ..., properties: ..., traceparent: ...)` asks Appcues what this user should get this turn. It returns an `%Appcues.Agent.Context{}` with only what this call gave:
+`Agent.context(session, url: ..., properties: ..., traceparent: ...)` asks Appcues what this user should get this turn. It returns an `%Appcues.Agent.Context{}` with only what this call gave:
 
 ```elixir
 %Appcues.Agent.Context{
   immediate: [%{id: "...", body: "..."}],          # the immediate items given this turn
   conditional: [%{id: "...", condition: "..."}],   # the library items offered this turn
   text: "...",                                     # each body in <instruction> tags, then the library; "" when there are none
-  state: "...",                                    # store it with the conversation, pass it next turn
   trace_id: "..."                                  # the trace Appcues recorded the call on
 }
 ```
@@ -399,12 +397,12 @@ More instructions for this chat, loaded when their criteria match: call `appcues
 </loadable_context>
 ```
 
-The SDK keeps nothing between calls. Store `state` with the conversation and pass it to the next turn's call (none starts a new conversation). Add `text` to the conversation history as a message on the turn it arrives, not to instructions rebuilt each turn: Appcues gives each item once per session, and OpenAI Responses `instructions` don't carry over between turns. If `state` is dropped, Appcues gives the items again every turn and records each as started again. The messages you keep are the model's history, not what the chat UI shows: keep the display messages separately, or skip system and developer messages when rendering.
+The SDK keeps nothing between calls, and Appcues remembers what each conversation was given, so there is nothing to store but the messages. Add `text` to the conversation history as a message on the turn it arrives, not to instructions rebuilt each turn: Appcues gives each item once per session, and OpenAI Responses `instructions` don't carry over between turns. The messages you keep are the model's history, not what the chat UI shows: keep the display messages separately, or skip system and developer messages when rendering.
 
 - `properties` are written to the user profile before targeting, so put what targeting needs this turn here. `url` is the page the user is on.
 - Inside `with_turn/3` the call carries the turn's `traceparent`, so Appcues' own spans (what it qualified, gave and loaded) land on the turn's trace. From another process, where the turn isn't the active span, pass `traceparent: turn.traceparent`.
-- **It fails open.** A non-200, a timeout (`timeout:`, 3000 ms by default, over the whole call), a connection error or an unreadable answer returns no items, `text: ""` and the `state` you passed, so you keep your token, and `:on_error` hears of it. It never raises and never retries: a retry would record Appcues' events twice.
-- A lower `timeout` keeps a slow Appcues from slowing your turns, but a call that gives up while Appcues is still answering may use up an item that shows only once.
+- **It fails open.** A non-200, a timeout (`timeout:`, 3000 ms by default, over the whole call), a connection error or an unreadable answer returns no items and `text: ""`, and `:on_error` hears of it. It never raises. After a connection error or a 5xx it first retries once, at once, with the same `request_id` (a new UUID for each call), so Appcues gives the same items and counts them once; `:on_error` hears only if the retry fails too. `timeout:` is the most the call waits in all, the retry included, and a timeout isn't retried. Items in an answer that never arrives aren't given again in that conversation.
+- A lower `timeout` keeps a slow Appcues from slowing your turns, but can lose items: Appcues may have answered, and counted them, after the SDK stopped waiting, and doesn't give them again in that conversation.
 
 ### The tool
 
@@ -496,14 +494,13 @@ def handle_message(chat, user_message) do
   session = Agent.session(chat.user_id, session_id: chat.id, group_id: chat.account_id)
 
   Agent.with_turn(session, [input: user_message], fn turn ->  # Listen: traces the turn
-    context = Agent.context(session, state: chat.appcues_state, url: chat.page_url, properties: %{plan: chat.plan})  # Act
+    context = Agent.context(session, url: chat.page_url, properties: %{plan: chat.plan})  # Act
     appcues = if context.text != "", do: [%{role: "developer", content: context.text}], else: []
     messages = chat.messages ++ appcues ++ [%{role: "user", content: user_message}]
     answer = run_model(instructions: system_prompt, messages: messages, tools: [appcues_tool])  # Act: the tool
 
     save_chat(chat,
-      messages: messages ++ [%{role: "assistant", content: answer.text, trace_id: turn.trace_id}],
-      appcues_state: context.state
+      messages: messages ++ [%{role: "assistant", content: answer.text, trace_id: turn.trace_id}]
     )
 
     Agent.record(turn, output: answer.text, model: "gpt-6-luna", provider: "openai", usage: answer.usage)  # Listen
@@ -554,7 +551,7 @@ Keys of `config :appcues_agent`, or of `init/1`:
 |---|---|
 | `app_key` | The app's key, `<app_id>:<secret>`. Unset, `nil` or blank: the SDK is off, silently. |
 | `endpoint` | Optional. Unset, `nil` or blank: `https://otlp.appcues.net`. EU sets `https://otlp.eu.appcues.net`; a test server its host. |
-| `timeout` | Optional. How long `context/2` and `handle_tool_call/3` wait, in ms, 1 to 60000. Default 3000. Writes give up after 15 seconds. |
+| `timeout` | Optional. The most `context/2` (its retry included) and `handle_tool_call/3` wait in all, in ms, 1 to 60000. Default 3000. One set too low can lose items (see [Context](#context)). Writes give up after 15 seconds. |
 | `enabled` | Optional kill switch. Default on. `false` turns the SDK off silently, keeping the key in place. Read with the block, so changing it in config takes effect at the next call. |
 | `on_error` | Optional hook, a function of one argument (see [Errors](#errors)). Default: a `Logger.warning`. |
 | `http` | Code only: a module implementing `Appcues.Agent.HTTP`, which sends context, tool and write requests: a stub for tests (see [Testing](#testing)) or a proxy transport. Span exports don't use it. The default ignores your `Req.default_options/1`. |
@@ -571,7 +568,7 @@ Every call but `session/2`, `start_model_call/2`, `start_tool_call/3`, `end_span
 |---|---|
 | `Agent.session(user_id, session_id: ..., group_id: ...)` | `%Appcues.Agent.Session{}` |
 | `Agent.tool()` | the tool definition, `%{name, description, inputSchema}` |
-| `Agent.context(session, state: ..., url: ..., properties: ..., traceparent: ...)` | `%Appcues.Agent.Context{}` |
+| `Agent.context(session, url: ..., properties: ..., traceparent: ...)` | `%Appcues.Agent.Context{}` |
 | `Agent.handle_tool_call(session, arguments, attributes: ..., traceparent: ...)` | `{:ok, text}` or `{:error, text}` |
 | `Agent.identify(user_id, properties \\ %{}, opts \\ [])` | `:ok` |
 | `Agent.group(user_id, group_id, properties \\ %{}, opts \\ [])` | `:ok` |

@@ -21,9 +21,11 @@ defmodule Appcues.ConformanceTest do
 
   @volatile %{"user-agent" => "<sdk>"}
   @id_keys ~w(trace_id span_id parent_span_id traceId spanId sessionId session.id gen_ai.conversation.id mcp.session.id)
+  # A context call's id: a version 4 UUID, in lowercase.
+  @request_id ~r/\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/
   @long_bytes 1024
   @default_responses %{
-    "context" => %{"status" => 200, "body" => %{"items" => [], "state" => nil}},
+    "context" => %{"status" => 200, "body" => %{"items" => []}},
     "tool" => %{"status" => 200, "body" => %{"text" => "ok", "is_error" => false}},
     "identify" => %{"status" => 200, "body" => %{"ok" => true}},
     "group" => %{"status" => 200, "body" => %{"ok" => true}},
@@ -220,6 +222,7 @@ defmodule Appcues.ConformanceTest do
 
     case response do
       %{"timeout" => true} -> {:error, :timeout}
+      %{"connection_error" => true} -> {:error, :econnrefused}
       %{"status" => status, "raw" => raw} -> {:ok, %{status: status, body: raw}}
       %{"status" => status, "body" => body} -> {:ok, %{status: status, body: body}}
     end
@@ -350,7 +353,6 @@ defmodule Appcues.ConformanceTest do
   defp step("context", step) do
     context =
       Agent.context(runner().session,
-        state: step["state"],
         url: step["url"],
         properties: step["properties"],
         traceparent: step["traceparent"],
@@ -362,7 +364,6 @@ defmodule Appcues.ConformanceTest do
       "conditional" =>
         Enum.map(context.conditional, &%{"id" => &1.id, "condition" => &1.condition}),
       "text" => context.text,
-      "state" => context.state,
       "trace_id" => context.trace_id
     }
   end
@@ -515,6 +516,7 @@ defmodule Appcues.ConformanceTest do
 
   defp normalize(value, known) do
     Process.put(:symbols, %{})
+    Process.put(:request_ids, %{})
     walk(value, nil, known)
   end
 
@@ -527,6 +529,18 @@ defmodule Appcues.ConformanceTest do
        do: "<time>"
 
   defp walk(value, key, known) when key in @id_keys and is_binary(value), do: symbol(value, known)
+
+  # Any other value is kept, and fails.
+  defp walk(value, "request_id", _known) when is_binary(value) do
+    if value =~ @request_id do
+      ids = Process.get(:request_ids)
+      ids = Map.put_new(ids, value, "<request_id:#{map_size(ids) + 1}>")
+      Process.put(:request_ids, ids)
+      ids[value]
+    else
+      value
+    end
+  end
 
   # The trace and span ids inside a traceparent the SDK makes are ids; its flags come from each
   # language's OpenTelemetry SDK.

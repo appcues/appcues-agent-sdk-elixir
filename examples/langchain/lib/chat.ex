@@ -33,11 +33,10 @@ defmodule Chat do
     Agent.identify("example-user", @profile)
 
     # The conversation, which a server app saves with its record. Listen: its id is the
-    # `session.id`. Act: `appcues_state` keeps what Appcues gave before.
+    # `session.id`.
     conversation = %{
       id: new_id(),
       messages: [Message.new_system!(@instructions)],
-      appcues_state: nil,
       # Act: what Appcues gave that no answer has carried into `messages` yet.
       appcues_text: "",
       # Listen: each answer with its trace id, so the user can rate any of them.
@@ -108,18 +107,16 @@ defmodule Chat do
           Tracer.with_span "chat", %{
             attributes: %{"user.id" => session.user_id, "session.id" => conversation.id}
           } do
-            # Act: what Appcues wants the model to know now, given what it gave before (the state),
-            # with the properties this turn's targeting needs (the identify above is sent in the
-            # background, and may land later). Appcues gives an item once, so the state and text
-            # are kept as soon as they arrive, apart from the answer. The text goes into the
+            # Act: what Appcues wants the model to know now, with the properties
+            # this turn's targeting needs (the identify above is sent in the background, and may
+            # land later). Appcues gives an item once, so the text is kept as soon as it arrives,
+            # apart from the answer. The text goes into the
             # conversation as a system message with the next answer, so later messages have it.
-            context =
-              Agent.context(session, state: conversation.appcues_state, properties: @profile)
+            context = Agent.context(session, properties: @profile)
 
             conversation = %{
               conversation
-              | appcues_state: context.state,
-                appcues_text: join(conversation.appcues_text, context.text)
+              | appcues_text: join(conversation.appcues_text, context.text)
             }
 
             appcues =
@@ -154,8 +151,8 @@ defmodule Chat do
               :no_answer ->
                 # No answer to keep: an error, blank, cut off, a stream that ended early, or still
                 # calling tools at the cap.
-                # The streamed text isn't kept, and can't be rated. Appcues' state and text stay,
-                # for the next message.
+                # The streamed text isn't kept, and can't be rated. Appcues' text stays, for
+                # the next message.
                 IO.puts("(no answer; ask again)")
                 conversation
             end

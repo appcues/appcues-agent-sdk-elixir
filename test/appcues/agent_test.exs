@@ -24,7 +24,7 @@ defmodule Appcues.AgentTest do
   @writes ["identify", "group", "track", "score"]
 
   # A client on a recording http: the writes answer `200 {"ok": true}`, the agent calls `handler`.
-  defp client(opts \\ [], handler \\ fn _call -> ok(%{"items" => [], "state" => nil}) end) do
+  defp client(opts \\ [], handler \\ fn _call -> ok(%{"items" => []}) end) do
     TestHTTP.start(fn call ->
       if write?(call), do: ok(%{"ok" => true}), else: handler.(call)
     end)
@@ -509,7 +509,9 @@ defmodule Appcues.AgentTest do
           end
 
           body =
-            if write?, do: ~s({"ok":true}), else: ~s({"items":[],"state":"s"})
+            if write?,
+              do: ~s({"ok":true}),
+              else: ~s({"items":[{"id":"A","type":"immediate","body":"Hi"}]})
 
           :gen_tcp.send(
             socket,
@@ -556,7 +558,7 @@ defmodule Appcues.AgentTest do
     refute_received {:failure, _}
 
     # Context gets a connection of its own and answers within its deadline.
-    assert Agent.context(session(), client: c).state == "s"
+    assert Agent.context(session(), client: c).text =~ "Hi"
     refute_received {:failure, _}
     refute_received {:held, _}
 
@@ -580,12 +582,12 @@ defmodule Appcues.AgentTest do
     assert pools.() == before
   end
 
-  test "a 503 with Retry-After is sent once and reported, on a write, context and the tool" do
+  test "a 503 with Retry-After is reported once and sent once, on a write and the tool; context retries once, at once" do
     url = unavailable_server()
     c = Agent.init(failures(app_key: @key, endpoint: url))
 
     assert Agent.context(session(), client: c).immediate == []
-    assert_received {:request, "/v1/agent/context"}
+    for _ <- 1..2, do: assert_received({:request, "/v1/agent/context"})
     assert_received {:failure, %{endpoint: :context, status: 503}}
 
     assert {:error, _} = Agent.handle_tool_call(session(), %{}, client: c)
@@ -597,7 +599,7 @@ defmodule Appcues.AgentTest do
     assert_received {:request, "/v1/agent/identify"}
     assert_received {:failure, %{endpoint: :identify, status: 503}}
 
-    # Each call returned with the 503 itself: the transport didn't keep the request to send again.
+    # The transport didn't keep any request to send again.
     refute_received {:request, _}
   end
 
@@ -626,7 +628,7 @@ defmodule Appcues.AgentTest do
       refute_received {:failure, _}
 
       # Every call works and sends nothing, even given a working client.
-      assert Agent.context(session, state: "s", client: c) == %Context{state: "s"}
+      assert Agent.context(session, client: c) == %Context{}
       assert Agent.handle_tool_call(session, %{"action" => "load"}) == @unavailable
       assert Agent.track(session, "Viewed") == :ok
       assert Agent.score(session, "user_feedback", value: true, client: c) == :ok
@@ -1261,11 +1263,13 @@ defmodule Appcues.AgentTest do
     )
 
     [call] = context_calls()
+    request_id = call.body["request_id"]
+    assert request_id =~ ~r/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
     assert call.body == %{
              "user_id" => "user-1",
              "session_id" => @sid,
-             "state" => nil,
+             "request_id" => request_id,
              "url" => "https://app.example.com",
              "group_id" => "acme",
              "properties" => %{plan: "pro"}
@@ -1300,54 +1304,44 @@ defmodule Appcues.AgentTest do
     assert Agent.context(session(), client: c).trace_id == nil
   end
 
-  test "context sends the state passed, else null, and returns only this call's items and the new state" do
-    {:ok, answers} =
-      Elixir.Agent.start_link(fn ->
-        [
-          ok(%{
-            "items" => [
-              %{"id" => "A", "type" => "immediate", "body" => "Body A"},
-              %{"id" => "L", "type" => "conditional", "condition" => "asks"}
-            ],
-            "state" => "s1",
-            "trace_id" => "0af7651916cd43dd8448eb211c80319c"
-          }),
-          ok(%{
-            "items" => [%{"id" => "B", "type" => "immediate", "body" => "Body B"}],
-            "state" => "s2"
-          })
-        ]
-      end)
+  test "each context call returns the items, text and trace id of its own answer" do
+    answers = [
+      fn ->
+        ok(%{
+          "items" => [
+            %{"id" => "A", "type" => "immediate", "body" => "Body A"},
+            %{"id" => "L", "type" => "conditional", "condition" => "asks"}
+          ],
+          "trace_id" => "0af7651916cd43dd8448eb211c80319c"
+        })
+      end,
+      fn -> ok(%{"items" => [%{"id" => "B", "type" => "immediate", "body" => "Body B"}]}) end
+    ]
 
-    c =
-      client([], fn _ -> Elixir.Agent.get_and_update(answers, fn [a | rest] -> {a, rest} end) end)
-
-    first = Agent.context(session(), state: "", client: c)
-    assert first.state == "s1"
+    c = answering(answers)
+    first = Agent.context(session(), client: c)
+    assert first.immediate == [%{id: "A", body: "Body A"}]
+    assert first.conditional == [%{id: "L", condition: "asks"}]
     assert first.trace_id == "0af7651916cd43dd8448eb211c80319c"
-    assert first.text =~ "Body A"
-    second = Agent.context(session(), state: first.state, client: c)
 
-    assert Enum.map(context_calls(), & &1.body["state"]) == [nil, "s1"]
-    assert second.immediate == [%{id: "B", body: "Body B"}]
-    assert second.conditional == []
-    assert second.text == "<instruction>\nBody B\n</instruction>"
-    assert second.state == "s2"
-    assert second.trace_id == nil
+    assert Map.from_struct(Agent.context(session(), client: c)) == %{
+             immediate: [%{id: "B", body: "Body B"}],
+             conditional: [],
+             text: "<instruction>\nBody B\n</instruction>",
+             trace_id: nil
+           }
   end
 
   test "with nothing published, context gives no text and the tool's answer is passed on, with no other request" do
     c =
       client(failures(), fn call ->
         if String.ends_with?(call.url, "/context"),
-          do: ok(%{"items" => [], "state" => "s1"}),
+          do: ok(%{"items" => []}),
           else: ok(%{"text" => "No context with that id.", "is_error" => true})
       end)
 
-    context = Agent.context(session(), state: "s0", client: c)
-
-    assert {context.immediate, context.conditional, context.text, context.state} ==
-             {[], [], "", "s1"}
+    context = Agent.context(session(), client: c)
+    assert {context.immediate, context.conditional, context.text} == {[], [], ""}
 
     assert Agent.handle_tool_call(session(), %{"action" => "load", "experience_id" => "x"},
              client: c
@@ -1369,7 +1363,7 @@ defmodule Appcues.AgentTest do
         Enum.map(immediate, &Map.put(&1, "type", "immediate")) ++
           Enum.map(conditional, &Map.put(&1, "type", "conditional"))
 
-      c = client([], fn _ -> ok(%{"items" => items, "state" => "s"}) end)
+      c = client([], fn _ -> ok(%{"items" => items}) end)
       assert Agent.context(session(), client: c).text == text, name
     end
   end
@@ -1380,7 +1374,6 @@ defmodule Appcues.AgentTest do
         %{"id" => "X", "type" => "carousel", "slides" => []},
         %{"id" => "A", "type" => "immediate", "body" => "Hi", "extra" => 1}
       ],
-      "state" => "s",
       "future" => true
     }
 
@@ -1389,7 +1382,7 @@ defmodule Appcues.AgentTest do
     assert context.conditional == []
   end
 
-  test "every failure returns no items and the state passed in, tells on_error and never raises" do
+  test "every failure returns no items, tells on_error once and never raises" do
     failures = [
       {"500", 500, fn -> {:ok, %{status: 500, body: %{"message" => "boom"}}} end},
       {"429", 429, fn -> {:ok, %{status: 429, body: %{}}} end},
@@ -1397,14 +1390,14 @@ defmodule Appcues.AgentTest do
       {"timeout", nil, fn -> {:error, :timeout} end},
       {"raises", nil, fn -> raise "socket closed" end},
       {"unreadable", 200, fn -> ok("<html>") end},
-      {"no items", 200, fn -> ok(%{"state" => "s9"}) end}
+      {"no items", 200, fn -> ok(%{}) end}
     ]
 
     for {name, status, fail} <- failures do
       c = client(failures(), fn _ -> fail.() end)
 
-      assert Agent.context(session(), state: "s1", client: c) ==
-               %Context{immediate: [], conditional: [], text: "", state: "s1", trace_id: nil},
+      assert Agent.context(session(), client: c) ==
+               %Context{immediate: [], conditional: [], text: "", trace_id: nil},
              name
 
       assert_received {:failure, %{endpoint: :context, status: ^status}}
@@ -1412,27 +1405,96 @@ defmodule Appcues.AgentTest do
     end
   end
 
-  test "a 200 with state null, or none, returns state nil" do
-    for body <- [%{"items" => [], "state" => nil}, %{"items" => []}] do
-      c = client([], fn _ -> ok(body) end)
-      assert Agent.context(session(), state: "s1", client: c).state == nil
+  # A client whose context calls get `answers` in turn, each a function.
+  defp answering(answers) do
+    {:ok, script} = Elixir.Agent.start_link(fn -> answers end)
+
+    client(failures(), fn _ ->
+      Elixir.Agent.get_and_update(script, fn [next | rest] -> {next, rest} end).()
+    end)
+  end
+
+  defp status(status), do: fn -> {:ok, %{status: status, body: %{}}} end
+
+  test "context retries once with the same request_id after a connection error or a 5xx" do
+    given = %{"items" => [%{"id" => "A", "type" => "immediate", "body" => "Body A"}]}
+
+    for fail <- [
+          status(500),
+          status(503),
+          fn -> {:error, :econnrefused} end,
+          fn -> {:error, :closed} end
+        ] do
+      c = answering([fail, fn -> ok(given) end, fn -> ok(%{"items" => []}) end])
+      assert Agent.context(session(), client: c).immediate == [%{id: "A", body: "Body A"}]
+      Agent.context(session(), client: c)
+
+      [lost, retry, following] = context_calls()
+      assert retry.body == lost.body
+      assert following.body["request_id"] != lost.body["request_id"]
+      refute_received {:failure, _}
     end
   end
 
-  test "one request per call, whatever happens" do
-    answers = [
-      fn -> {:ok, %{status: 500, body: %{}}} end,
-      fn -> {:ok, %{status: 503, body: %{}}} end,
-      fn -> {:ok, %{status: 429, body: %{}}} end,
-      fn -> {:error, :timeout} end
-    ]
+  test "a context retry that fails too is told once, and the next call has a new request_id" do
+    c = answering([status(500), status(401), status(502), status(503)])
 
-    for answer <- answers do
+    for expected <- [401, 503] do
+      assert Agent.context(session(), client: c) == %Context{}
+      assert_received {:failure, %{endpoint: :context, status: ^expected}}
+      refute_received {:failure, _}
+    end
+
+    assert [a, a, b, b] = Enum.map(context_calls(), & &1.body["request_id"])
+    assert a != b
+  end
+
+  test "context isn't retried after a timeout, a 4xx or a 200 it can't read" do
+    for answer <- [
+          fn -> {:error, :timeout} end,
+          status(400),
+          status(401),
+          status(429),
+          fn -> ok("<html>") end,
+          fn -> ok(%{}) end
+        ] do
+      Agent.context(session(), client: answering([answer]))
+      assert length(context_calls()) == 1
+    end
+  end
+
+  test "a slow failure and the retry after it share the timeout" do
+    {:ok, tries} = Elixir.Agent.start_link(fn -> 0 end)
+
+    c =
+      client(failures(timeout: 400), fn _ ->
+        case Elixir.Agent.get_and_update(tries, &{&1, &1 + 1}) do
+          0 -> Process.sleep(250) && {:ok, %{status: 500, body: %{}}}
+          _ -> Process.sleep(:infinity)
+        end
+      end)
+
+    {micros, context} = :timer.tc(fn -> Agent.context(session(), client: c) end)
+    assert context == %Context{}
+    assert micros >= 400_000 and micros < 600_000
+
+    assert [%{opts: [timeout: 400]}, %{opts: [timeout: left]}] = context_calls()
+    assert left in 1..150
+    assert_received {:failure, %{endpoint: :context, status: nil, error: :timeout}}
+    refute_received {:failure, _}
+  end
+
+  test "a tool call is never retried" do
+    for answer <- [
+          status(500),
+          status(503),
+          status(429),
+          fn -> {:error, :econnrefused} end,
+          fn -> {:error, :timeout} end
+        ] do
       c = client(failures(), fn _ -> answer.() end)
       assert Agent.handle_tool_call(session(), %{"action" => "track"}, client: c) == @unavailable
-      Agent.context(session(), client: c)
       assert length(tool_calls()) == 1
-      assert length(context_calls()) == 1
     end
   end
 
@@ -1440,14 +1502,15 @@ defmodule Appcues.AgentTest do
     c = client(failures(timeout: 300), fn _ -> Process.sleep(:infinity) end)
 
     calls = [
-      Task.async(fn -> :timer.tc(fn -> Agent.context(session(), state: "s1", client: c) end) end),
+      Task.async(fn -> :timer.tc(fn -> Agent.context(session(), client: c) end) end),
       Task.async(fn -> :timer.tc(fn -> Agent.handle_tool_call(session(), %{}, client: c) end) end)
     ]
 
     [{t1, context}, {t2, tool}] = Task.await_many(calls, 10_000)
 
     for micros <- [t1, t2], do: assert(micros >= 300_000 and micros < 1_300_000)
-    assert %Context{text: "", state: "s1"} = context
+    assert %Context{text: ""} = context
+    assert length(context_calls()) == 1
     assert tool == @unavailable
 
     for _ <- 1..2, do: assert_received({:failure, %{error: :timeout, status: nil}})
@@ -1519,10 +1582,9 @@ defmodule Appcues.AgentTest do
         do: assert(readme =~ "{#{inspect(name)}, #{inspect(range)}}")
   end
 
-  test "the README shows flush for serverless, the state kept with the conversation, and that the key is for servers only" do
+  test "the README shows flush for serverless, and that the key is for servers only" do
     readme = File.read!(Path.expand("../../README.md", __DIR__))
     assert readme =~ "Appcues.Agent.flush()"
-    assert readme =~ "state: "
     assert readme =~ "server"
   end
 end
